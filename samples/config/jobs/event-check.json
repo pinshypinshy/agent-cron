@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "event-check",
+  "agent": "claude",
+  "description": "イベントの空き枠の確認",
+  "prompt": "https://example.com/events を開き、2030年3月10日のイベントに空き枠があるかを確かめて、結果をまとめてください。予約はしないこと。",
+  "schedule": { "once": "2030-03-04T09:00:00+09:00" },
+  "timeoutMinutes": 15,
+  "maxDelayMinutes": 10
+}

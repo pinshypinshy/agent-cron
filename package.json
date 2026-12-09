@@ -1,0 +1,24 @@
+{
+  "name": "agent-cron",
+  "version": "0.1.0",
+  "private": true,
+  "description": "エージェントの作業を、時刻を指定してlaunchdで実行する",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "bin": {
+    "agent-cron": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"dist/**/*.test.js\""
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
+  }
+}

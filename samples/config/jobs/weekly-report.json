@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "weekly-report",
+  "agent": "claude",
+  "description": "週ごとのまとめ",
+  "prompt": "https://example.com/news の今週の記事の見出しを読み、3行でまとめてください。",
+  "schedule": { "calendar": [{ "weekday": 1, "hour": 8, "minute": 30 }] },
+  "options": { "model": "sonnet" }
+}

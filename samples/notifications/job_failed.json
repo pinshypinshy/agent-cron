@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "8d7c6b5a-4f3e-4d2c-8b1a-0f9e8d7c6b5a",
+  "source": "agent-cron",
+  "kind": "job_failed",
+  "severity": "error",
+  "title": "予約した作業が失敗しました：イベントの空き枠の確認（event-check）",
+  "body": "予約時刻（2030-03-04T09:00:00+09:00）から42分遅れて起動されたので、実行しなかった（許容は10分）。",
+  "createdAt": "2030-03-04T09:42:03+09:00"
+}

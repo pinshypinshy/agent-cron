@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+  "source": "agent-cron",
+  "kind": "job_stopped_logged_out",
+  "severity": "warning",
+  "title": "予約した作業がログインが切れていたので止めました：イベントの空き枠の確認（event-check）",
+  "body": "ページを開くとログイン画面が表示されたので、作業をやめた。",
+  "createdAt": "2030-03-04T09:00:48+09:00"
+}

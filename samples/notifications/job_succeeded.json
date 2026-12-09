@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "3f2b8c1e-4a5d-4e6f-9a7b-1c2d3e4f5a6b",
+  "source": "agent-cron",
+  "kind": "job_succeeded",
+  "severity": "info",
+  "title": "予約した作業が終わりました：イベントの空き枠の確認（event-check）",
+  "body": "イベントのページを開き、空き枠が3件あることを確かめた。",
+  "createdAt": "2030-03-04T09:01:12+09:00"
+}

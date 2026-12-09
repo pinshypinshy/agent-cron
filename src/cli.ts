@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { adapters as concreteAdapters, type AdapterRegistry } from "./adapters/index.js";
+import { listFiles, readJsonFile } from "./fsutil.js";
+import { loadAllJobs, loadConfig, readJobState, isOnceHandled } from "./jobs.js";
+import { systemLaunchctl } from "./launchctl.js";
+import { defaultPaths, type Paths } from "./paths.js";
+import { runJob } from "./run.js";
+import { nextOccurrence } from "./schedule.js";
+import { RunRecord } from "./schema.js";
+import { spawnAgent } from "./spawn.js";
+import { labelFor, sync } from "./sync.js";
+import { toIsoWithOffset } from "./time.js";
+
+const USAGE = `使い方:
+  agent-cron sync              予約のファイルから LaunchAgent を作り直す
+  agent-cron run <id>          予約を実行する（launchd が予約時刻に呼ぶ。時刻でなければ何もしない）
+  agent-cron run <id> --now    予約を今すぐ実行する（時刻を確かめない）
+  agent-cron list              予約の一覧と、次の予約時刻、最後の結果
+  agent-cron validate          予約のファイルと設定を検証する（何も変えない）`;
+
+/** 読み込んだ予約の options はアダプタのスキーマで検証済みなので、名前で引いたアダプタにそのまま渡せる */
+const adapters: AdapterRegistry = concreteAdapters;
+
+async function lastRun(paths: Paths, id: string): Promise<RunRecord | null> {
+  const dir = path.join(paths.runsDir, id);
+  const stamps = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const stamp of stamps.sort().reverse()) {
+    try {
+      return RunRecord.parse(await readJsonFile(path.join(dir, stamp, "run.json")));
+    } catch {
+      // 実行中か、壊れている。古い方を見る
+    }
+  }
+  return null;
+}
+
+async function main(argv: string[]): Promise<number> {
+  const paths = defaultPaths();
+  const home = os.homedir();
+  const [cmd, ...rest] = argv;
+
+  switch (cmd) {
+    case "sync": {
+      const report = await sync({
+        paths,
+        home,
+        adapters,
+        launchctl: systemLaunchctl(),
+        now: new Date(),
+        nodePath: process.execPath,
+        cliPath: fileURLToPath(import.meta.url),
+      });
+      if (report.errors.length > 0) {
+        console.error("予約のファイルにエラーがあるので、何も変えなかった:");
+        for (const e of report.errors) console.error(`- ${e}`);
+        return 1;
+      }
+      for (const [title, ids] of [
+        ["追加", report.added],
+        ["更新", report.updated],
+        ["変更なし", report.unchanged],
+        ["削除", report.removed],
+      ] as const) {
+        if (ids.length > 0) console.log(`${title}: ${ids.join(", ")}`);
+      }
+      for (const s of report.skipped) console.log(`登録しない: ${s.id}（${s.reason}）`);
+      return 0;
+    }
+
+    case "run": {
+      const [id, ...flags] = rest;
+      if (!id || flags.some((f) => f !== "--now")) {
+        console.error(USAGE);
+        return 2;
+      }
+      const trigger = flags.includes("--now") ? "manual" : "schedule";
+      const r = await runJob({ paths, home, adapters, spawnAgent, now: () => new Date() }, id, trigger);
+      const stamp = toIsoWithOffset(new Date());
+      if (r.kind === "skipped") console.log(`${stamp} ${id}: 実行しない（${r.reason}）`);
+      else console.log(`${stamp} ${id}: ${r.status} ${r.summary}${r.kind === "ran" ? `（ログ: ${r.runDir}）` : ""}`);
+      return 0;
+    }
+
+    case "list": {
+      const { jobs, errors } = await loadAllJobs(paths);
+      const loaded = new Set(
+        (await listFiles(paths.launchAgentsDir, ".plist")).map((n) => n.slice(0, -".plist".length)),
+      );
+      const now = new Date();
+      for (const { job } of jobs) {
+        const handled = isOnceHandled(job, await readJobState(paths, job.id));
+        const next = handled ? null : nextOccurrence(job.schedule, now);
+        const last = await lastRun(paths, job.id);
+        console.log(
+          [
+            job.id,
+            `agent=${job.agent}`,
+            `enabled=${job.enabled}`,
+            `登録=${loaded.has(labelFor(paths, job.id)) ? "あり" : "なし"}`,
+            `次回=${next ? toIsoWithOffset(next) : "なし"}`,
+            `最後=${last ? `${last.status} ${last.startedAt}` : "なし"}`,
+            job.description ? `「${job.description}」` : "",
+          ]
+            .filter(Boolean)
+            .join("  "),
+        );
+      }
+      for (const e of errors) console.error(`エラー: ${e.message}`);
+      return errors.length > 0 ? 1 : 0;
+    }
+
+    case "validate": {
+      let ok = true;
+      try {
+        const config = await loadConfig(paths);
+        const { jobs, errors } = await loadAllJobs(paths);
+        for (const e of errors) {
+          console.error(`エラー: ${e.message}`);
+          ok = false;
+        }
+        for (const lj of jobs) {
+          const notReady = adapters[lj.agent].checkReady({ job: lj.job, options: lj.options, config, paths, home });
+          if (notReady) {
+            console.error(`エラー: ${lj.job.id}: ${notReady}`);
+            ok = false;
+          } else console.log(`OK: ${lj.job.id}`);
+        }
+      } catch (e) {
+        console.error(`エラー: ${e instanceof Error ? e.message : String(e)}`);
+        ok = false;
+      }
+      return ok ? 0 : 1;
+    }
+
+    default:
+      console.error(USAGE);
+      return 2;
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (e: unknown) => {
+    console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
+    process.exitCode = 1;
+  },
+);

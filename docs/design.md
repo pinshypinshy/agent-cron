@@ -65,3 +65,76 @@ claude -p --chrome --output-format stream-json --verbose \
 - 許可していないツールが拒否されたことは、モデルの説明ではなく、結果の `permission_denials` で判定する
 - Chromeを使う作業では、読み取り系のツール（`read_page`、`get_page_text`、`find` など）を一通り許可する。足りないと、作業がうまくいかなかった理由をモデルが取り違える
 - `is_error=false`・終了コード0でも、作業が成功したとは限らない（1回目も両方とも成功を示していた）。作業の結果は、モデルに構造化して返させて判定する
+
+## 設計
+
+### 技術
+
+- Node.js v26、TypeScript（`tsc` でビルド）、ESM、npm。テストは Node 標準の `node:test`
+- 依存パッケージ：`zod`（実行時。設定ファイルと通知の形を検証する。3つのリポジトリで同じものを使う取り決め）、`typescript`・`@types/node`（開発時だけ）。版は固定（`--save-exact`）し、lockファイルをコミットする
+
+### 置き場所
+
+| もの | 場所 |
+| --- | --- |
+| 予約のファイル（1件1ファイル） | `~/.config/agent-cron/jobs/<id>.json` |
+| マシンごとの設定 | `~/.config/agent-cron/config.json` |
+| 一回きりの予約を処理したかの記録 | `~/Library/Application Support/agent-cron/jobs/<id>.json` |
+| ロック、一時ファイル | `~/Library/Application Support/agent-cron/run.lock`、`tmp/` |
+| 実行ログ | `~/Library/Logs/agent-cron/runs/<id>/<開始時刻>/`（`run.json`、`stdout.txt`、`stderr.txt`） |
+| launchd の標準出力・標準エラー | `~/Library/Logs/agent-cron/launchd/<id>.out.log`・`.err.log` |
+| 生成する LaunchAgent | `~/Library/LaunchAgents/com.<ユーザー名>.agent-cron.job.<id>.plist` |
+
+- ラベルの接頭辞のユーザー名は、コードに書かず実行時に読む
+- サンプル（架空の値）は `samples/` に置く。通知のサンプルは、読む側（server-console）がテストに写して使う
+
+### 予約のファイルの形式
+
+- 1件1ファイルにする。Claude が予約を足すときに、ほかの予約のファイルを書き換えずに済み、壊したときの影響が1件にとどまる
+- JSON にする。TOML は読むのに依存パッケージが要り、Claude がそのまま書けるのは JSON も同じため
+- 項目：`schemaVersion`（1）、`id`（英小文字・数字・ハイフン。ファイル名と一致させる）、`agent`、`description`（任意）、`prompt`、`schedule`、`enabled`（既定 true）、`timeoutMinutes`（既定 30）、`maxDelayMinutes`（既定 10）、`options`（エージェントごと）
+- `schedule` は次のどちらか
+  - 一回きり：`{"once": "<時差付きの ISO 8601。秒は 0>"}`
+  - 繰り返し：`{"calendar": [{"month"?, "day"?, "weekday"?, "hour"?, "minute"}]}`。launchd の `StartCalendarInterval` に変換する
+- 繰り返しの `minute` は必須。省くと launchd では毎分の実行になるため
+- `day` と `weekday` の同時指定は禁止。crontab(5) では「どちらかに合えば実行」で、launchd.plist(5) は「crontab と似ている」としか書いていないので、解釈が分かれる指定を作らせない
+- 知らないキーはエラーにする（書き間違いを黙って無視しないため）
+
+### コマンド
+
+- `agent-cron sync`：予約のファイルから LaunchAgent を作り直す。読めない予約のファイルが1つでもあれば、何も変えずにエラーにする（壊れた設定で既存の予約を消さないため）。触るのは、自分の接頭辞で始まるラベルだけ
+- `agent-cron run <id>`：launchd が予約時刻に呼ぶ。`--now` を付けると、時刻を確かめずに今すぐ実行する（一回きりの予約も処理済みにしない）
+- `agent-cron list`、`agent-cron validate`
+- Claude は、予約のファイルを書いて `sync` を実行することで予約を登録する
+
+### 実行の流れ（run）
+
+1. 設定と予約のファイルを読む。読めなければ `job_failed` を通知する（予約が動かないまま気づけない事態を防ぐ）
+2. 予約時刻かを確かめる
+   - launchd は、スリープ中に過ぎた予約を、起きたときに実行する（launchd.plist(5)）。予約時刻から `maxDelayMinutes` より遅れていたら実行せず、`job_failed` を通知する
+   - 一回きりの予約は、launchd では年を指定できない。翌年の同じ日付に起動されたときは、時刻ではないとして何もしない
+   - 一回きりの予約は、処理したら記録し、次の `sync` で LaunchAgent を外す
+3. エージェントの実行に必要な設定がそろっているかを、アダプタに確かめさせる
+4. ロックを取る。Chrome が1つなので、予約は1件ずつ実行する。予約時刻＋`maxDelayMinutes` までに取れなければ、`job_failed` を通知する
+5. 一回きりの予約は、実行の前に処理済みにする。途中で落ちて再び起動されても、確定操作を2回しないため
+6. エージェントを起動し、出力を実行ログに書く。`timeoutMinutes` を過ぎたら、プロセスグループごと SIGTERM、10秒後に SIGKILL を送る（エージェントが MCP サーバーなどの子プロセスを起動するため）
+7. 結果を `run.json` に書き、server-console に通知する
+
+- plist では `ProcessType` を `Interactive` にする。指定しないと CPU と I/O が軽く絞られる（launchd.plist(5)）ので、時刻に間に合わせたい作業では絞らせない
+- `PATH` は plist で渡す（launchd のジョブは `~/.zshenv` を読まない）。既定は `~/.local/bin` と `/usr/local/bin` などで、`config.json` の `path` で変えられる
+
+### アダプタ
+
+- `AgentAdapter` インターフェース（`src/adapters/types.ts`）：`optionsSchema`（予約の `options` の検証）、`checkReady`、`buildInvocation`（起動するコマンド）、`interpretResult`（出力から結果を判定）
+- 予約できるエージェントの名前は `src/adapters/names.ts` の `AGENT_NAMES` にだけ書く。`src/adapters/index.ts` の対応表は、名前をすべて網羅しないとビルドが失敗する（名前を1つ足してビルドが失敗することを確かめた）。予約のファイルの `agent` も同じ名前の一覧で検証する
+- 結果は4種類：`succeeded`、`failed`、`stopped_logged_out`、`stopped_unexpected`。それぞれ通知の `job_succeeded`、`job_failed`、`job_stopped_logged_out`、`job_stopped_unexpected` になる
+
+### Claude のアダプタ
+
+- コマンド：`claude -p --output-format json --permission-prompts none --json-schema <結果の形> --append-system-prompt <固定のルール> --allowedTools <ツール> --chrome|--no-chrome [--model] [--max-turns] -- <プロンプト>`
+- `--permission-prompts none`：確認が要る操作を、誰にも聞かずに拒否させる（`claude --help`）。公式ドキュメント（headless）には、既定の `host` では「ホストの答えを待つ」ともあるので、明示する
+- 権限モードは指定しない。許可したツール以外で確認が要るものは拒否される
+- 許可するツール：`ToolSearch` と、Chrome を使う予約では Chrome のツールのうち、読み取りとページの操作に要るもの（`src/adapters/claude.ts` の `CHROME_TOOLS`）。読み取り系を一通り入れるのは、検証3で、足りないとモデルが失敗の原因を取り違えたため。`javascript_tool`、`file_upload`、`upload_image`、通信やコンソールの読み取り、`gif_creator` は入れない。要る予約だけ `options.allowedTools` で足す
+- 固定のルール（システムプロンプトに追加）：無人の実行であること、ログイン・パスワード・ワンタイムコードの入力をしないこと、ログイン画面が出たら `stopped_logged_out`、想定と違えば `stopped_unexpected`、指示にない確定操作をしないこと、CAPTCHA を突破しないこと。Chrome を使う予約では、最初に `config.json` の `claude.chromeDeviceId` のブラウザを選び、自分用のタブだけを使って最後に閉じること
+- 判定：結果は `--json-schema` の `structured_output`（公式ドキュメント headless で確認、実際の出力でも確認）から取る。`structured_output` がない・`is_error` が true・出力が読めない・時間切れは `failed`。終了コードは使わない（検証3で、失敗しても 0 だった）。`permission_denials` に載ったツールは、まとめに書き添える
+- `options`：`chrome`（既定 true）、`allowedTools`、`model`、`maxTurns`
