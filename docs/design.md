@@ -113,10 +113,12 @@ claude -p --chrome --output-format stream-json --verbose \
 
 ### コマンド
 
+- `agent-cron add [--replace]`：標準入力の予約の JSON を検証してから `jobs/<id>.json` に書き、`sync` する。形が正しくない、同じ id がある（`--replace` なし）、一回きりで時刻を過ぎている、実行に必要な設定が足りない、のどれかなら書かない。ほかのセッションの Claude は、予約のファイルを直接書かずにこれを使う（壊れた予約のファイルが置かれると、`sync` が全体を止めるため）。書くのは渡された形のままで、既定値では埋めない
+- `agent-cron remove <id>`：予約のファイルを消し、`sync` する
 - `agent-cron sync`：予約のファイルから LaunchAgent を作り直す。読めない予約のファイルが1つでもあれば、何も変えずにエラーにする（壊れた設定で既存の予約を消さないため）。触るのは、自分の接頭辞で始まるラベルだけ
 - `agent-cron run <id>`：launchd が予約時刻に呼ぶ。`--now` を付けると、時刻を確かめずに今すぐ実行する（一回きりの予約も処理済みにしない）
 - `agent-cron list`、`agent-cron validate`
-- Claude は、予約のファイルを書いて `sync` を実行することで予約を登録する
+- Claude は `add` で予約を登録する
 
 ### 実行の流れ（run）
 

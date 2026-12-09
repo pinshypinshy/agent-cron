@@ -38,20 +38,36 @@ export async function loadConfig(paths: Paths): Promise<AppConfig> {
   }
 }
 
-export async function loadJobFile(file: string): Promise<LoadedJob> {
+/** 予約の中身を検証する。options はアダプタのスキーマで検証する。where はエラーの表示に使う */
+export function parseJob(raw: unknown, where: string): { job: JobFile; agent: AgentName; options: unknown } {
   let job: JobFile;
   try {
-    job = JobFile.parse(await readJsonFile(file));
+    job = JobFile.parse(raw);
   } catch (e) {
-    throw new ConfigError(file, describeError(e));
-  }
-  if (path.basename(file) !== `${job.id}.json`) {
-    throw new ConfigError(file, `ファイル名は ${job.id}.json にする（id と合わせる）`);
+    throw new ConfigError(where, describeError(e));
   }
   const adapter = adapters[job.agent];
   const parsed = adapter.optionsSchema.safeParse(job.options);
-  if (!parsed.success) throw new ConfigError(file, "options が正しくない" + describeError(parsed.error));
-  return { file, job, agent: job.agent, options: parsed.data };
+  if (!parsed.success) throw new ConfigError(where, "options が正しくない" + describeError(parsed.error));
+  return { job, agent: job.agent, options: parsed.data };
+}
+
+export async function loadJobFile(file: string): Promise<LoadedJob> {
+  let raw: unknown;
+  try {
+    raw = await readJsonFile(file);
+  } catch (e) {
+    throw new ConfigError(file, describeError(e));
+  }
+  const parsed = parseJob(raw, file);
+  if (path.basename(file) !== `${parsed.job.id}.json`) {
+    throw new ConfigError(file, `ファイル名は ${parsed.job.id}.json にする（id と合わせる）`);
+  }
+  return { file, ...parsed };
+}
+
+export function jobFilePath(paths: Paths, id: string): string {
+  return path.join(paths.jobsDir, `${id}.json`);
 }
 
 export interface LoadAllResult {
