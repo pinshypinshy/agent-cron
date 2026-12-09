@@ -66,6 +66,17 @@ claude -p --chrome --output-format stream-json --verbose \
 - Chromeを使う作業では、読み取り系のツール（`read_page`、`get_page_text`、`find` など）を一通り許可する。足りないと、作業がうまくいかなかった理由をモデルが取り違える
 - `is_error=false`・終了コード0でも、作業が成功したとは限らない（1回目も両方とも成功を示していた）。作業の結果は、モデルに構造化して返させて判定する
 
+## 検証4：予約の登録から通知までの通しのテスト（2026-12-10）
+
+結果：通った。
+
+- `~/.config/agent-cron/config.json` に実行するマシンのChromeのdeviceIdを書き、3分後の一回きりの予約（example.comを開いてタイトルを読む）を置いた
+- `validate` と `sync` で LaunchAgent が登録された。plist の時刻（月・日・時・分）、`ProgramArguments`、`PATH` が想定どおりだった
+- 予約時刻ちょうどに launchd が `run` を起動し、約21秒で終わった。`run.json` は `succeeded`、`structured_output` に結果があり、`permission_denials` は空だった
+- 一回きりの予約の処理済みの記録が書かれた
+- 通知は inbox/ に置かれ、動いていた server-console がすぐに読んで処理済みにした（形の検証で弾かれなかった）
+- 予約のファイルを消して `sync` すると、LaunchAgent が外れた
+
 ## 設計
 
 ### 技術
