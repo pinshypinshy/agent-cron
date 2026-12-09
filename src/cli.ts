@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { adapters as concreteAdapters, type AdapterRegistry } from "./adapters/index.js";
-import { listFiles, readJsonFile } from "./fsutil.js";
+import { readJsonFile } from "./fsutil.js";
 import { loadAllJobs, loadConfig, readJobState, isOnceHandled } from "./jobs.js";
 import { systemLaunchctl } from "./launchctl.js";
 import { defaultPaths, type Paths } from "./paths.js";
@@ -24,7 +24,26 @@ const USAGE = `使い方:
   agent-cron run <id>          予約を実行する（launchd が予約時刻に呼ぶ。時刻でなければ何もしない）
   agent-cron run <id> --now    予約を今すぐ実行する（時刻を確かめない）
   agent-cron list              予約の一覧と、次の予約時刻、最後の結果
-  agent-cron validate          予約のファイルと設定を検証する（何も変えない）`;
+  agent-cron validate          予約のファイルと設定を検証する（何も変えない）
+
+予約の JSON（add に渡す形）:
+  {
+    "schemaVersion": 1,
+    "id": "event-check",                    英小文字・数字・ハイフン。LaunchAgent のラベルに使う
+    "agent": "claude",
+    "description": "短い説明",               省略可。通知のタイトルに入る
+    "prompt": "作業の指示",                 確定操作をさせるなら、どの枠・どの内容かまで書く
+    "schedule": { "once": "2030-03-04T09:00:00+09:00" },
+    "timeoutMinutes": 30,                   省略可（既定 30）。過ぎたら止める
+    "maxDelayMinutes": 10,                  省略可（既定 10）。これより遅れて起動されたら実行しない
+    "options": { "chrome": true }           省略可。chrome（既定 true）、allowedTools、model、maxTurns
+  }
+  schedule は次のどちらか:
+    { "once": "<時差付きの ISO 8601。秒は 00>" }            一回きり
+    { "calendar": [{ "weekday": 1, "hour": 9, "minute": 0 }] }  繰り返し。キーは month・day・weekday・hour・minute
+      minute は必須。weekday は 0 と 7 が日曜。day と weekday は同時に書けない
+  予約にログインは含めない。ログイン画面が出たら、作業は止まって通知される。
+  例は samples/config/jobs/ にある。`;
 
 /** 読み込んだ予約の options はアダプタのスキーマで検証済みなので、名前で引いたアダプタにそのまま渡せる */
 const adapters: AdapterRegistry = concreteAdapters;
@@ -144,9 +163,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "list": {
       const { jobs, errors } = await loadAllJobs(paths);
-      const loaded = new Set(
-        (await listFiles(paths.launchAgentsDir, ".plist")).map((n) => n.slice(0, -".plist".length)),
-      );
+      const launchctl = systemLaunchctl();
       const now = new Date();
       for (const { job } of jobs) {
         const handled = isOnceHandled(job, await readJobState(paths, job.id));
@@ -157,7 +174,7 @@ async function main(argv: string[]): Promise<number> {
             job.id,
             `agent=${job.agent}`,
             `enabled=${job.enabled}`,
-            `登録=${loaded.has(labelFor(paths, job.id)) ? "あり" : "なし"}`,
+            `launchd=${(await launchctl.isLoaded(labelFor(paths, job.id))) ? "登録済み" : "未登録"}`,
             `次回=${next ? toIsoWithOffset(next) : "なし"}`,
             `最後=${last ? `${last.status} ${last.startedAt}` : "なし"}`,
             job.description ? `「${job.description}」` : "",
